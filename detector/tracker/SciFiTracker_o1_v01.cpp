@@ -233,6 +233,12 @@ namespace {
       pixelVol = dd4hep::Volume( "lvSciFiPixel", pixelSolid, description.material("SciFiEpoxy") );
       pixelVol.setVisAttributes( description.invisible() );
 
+      // Dead pixel optical surface: dielectric_metal with zero reflectivity absorbs
+      // photons hitting the inactive frame, enforcing pixelSensitiveRatio in the geometry.
+      dd4hep::OpticalSurfaceManager deadSurfMgr = description.surfaceManager();
+      dd4hep::OpticalSurface deadPixelSurf      = deadSurfMgr.opticalSurface("DeadPixel_Surface");
+      dd4hep::SkinSurface(description, detector, "dead_pixel_surface", deadPixelSurf, pixelVol);
+
       // Sensitive pixels to produce hits
 
       sensitiveVol = dd4hep::Volume( "lvSciFiPixelSensitive", sensitiveBase, description.material("SciFiEpoxy") );

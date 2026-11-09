@@ -293,18 +293,6 @@ namespace sim {
           else m_cPrim.nFiberExits++;
         }
 
-        // SiPM fill factor: a photon landing on the inactive frame around a pixel is
-        // absorbed there. Without this, the dead shell (lvSciFiPixel) is optically
-        // identical to the sensitive core (both SciFiEpoxy, so there is no refractive
-        // index step between them) and photons that miss the active area simply cross
-        // into it from the side, so pixelSensitiveRatio never takes effect. Exact name
-        // match, so lvSciFiPixelSensitive is not caught. Mirrors the DeadDetector kill
-        // in SciFiMatG4's SteppingAction.cc. Placed after the fiber-exit registration
-        // above so the photon still counts as having reached the SiPM.
-        if (postLV == "lvSciFiPixel") {
-          step->GetTrack()->SetTrackStatus(fStopAndKill);
-          killedByUs = true;
-        }
 
         if (m_killEscapedPhotons &&
             (preLV == "lvSciFiFiberClad2" || preLV == "lvSciFiFiberClad1") &&

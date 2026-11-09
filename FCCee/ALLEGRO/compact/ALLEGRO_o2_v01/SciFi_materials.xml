@@ -4690,6 +4690,10 @@
     <property name="SPECULARLOBECONSTANT"  ref="ONE__FiberSurfaceLoss"/>
     <property name="BACKSCATTERCONSTANT"   ref="ZERO__FiberSurfaceLoss"/>
   </opticalsurface>
+  <opticalsurface name="DeadPixel_Surface" model="unified" finish="polished" type="dielectric_metal" value="0">
+    <property name="REFLECTIVITY" ref="ZERO__FiberSurfaceLoss"/>
+    <property name="EFFICIENCY"   ref="ZERO__FiberSurfaceLoss"/>
+  </opticalsurface>
 </surfaces>
 
 </lccdd>

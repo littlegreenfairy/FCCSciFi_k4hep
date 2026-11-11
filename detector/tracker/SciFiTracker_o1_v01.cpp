@@ -15,6 +15,8 @@ Based on the DD4Hep implementation of the SciFi tracker at LHCb (https://gitlab.
 #include "XML/Utilities.h"
 #include "DD4hep/OpticalSurfaces.h"
 #include <cmath>
+#include "Math/AxisAngle.h"
+#include "Math/GenVector/DisplacementVector3D.h"
 
 
 using namespace std;
@@ -30,32 +32,49 @@ namespace {
 
   /// Helper class to build the SciFi tracker geometry
   struct SciFiBuild : public dd4hep::xml::tools::VolumeBuilder {
-    // Debug flags: To be enables/disbaled by the <debug/> section in the detector.xml file.
-    bool        m_build_layers      = false;
-    bool        m_build_stations    = false;
+    bool m_build_layers   = false;
+    bool m_build_stations = false;
 
+    // ── Shared fiber parameters (from XML constants) ──
+    double fiber_radius  = 0.0;
+    double core_frac     = 0.0;
+    double clad1_frac    = 0.0;
+    double clad2_frac    = 0.0;
+    double fiber_length  = 0.0;
+    int    n_layers      = 0;
+    double mat_width     = 0.0; // global default matWidth (from DectDimensions.xml)
 
-    // General constants used by several member functions to build the SciFi geometry
-
-    double fiber_radius        = 0.0;
-    double core_frac = 0.0;
-    double clad1_frac = 0.0;
-    double clad2_frac = 0.0;
-    double mat_width        = 0.0;
-    double fiber_length        = 0.0;
-    int    n_layers        = 0;
-    double barrel_radius   = 0.0;
-
-    double strip_width         = 0.0;
-    double strip_height        = 0.0;
-    double strip_thickness     = 0.0;
-    double pixel_thickness     = 0.0;
-    double air_gap_sensitive   = 0.0;
-    int npixel_strip_width  = 0;
-    int npixel_strip_height = 0;
+    // ── Shared SiPM parameters ──
+    double strip_width          = 0.0;
+    double strip_height         = 0.0;
+    double strip_thickness      = 0.0;
+    double pixel_thickness      = 0.0;
+    double air_gap_sensitive    = 0.0;
+    int    npixel_strip_width   = 0;
+    int    npixel_strip_height  = 0;
     double pixel_sensitive_ratio = 0.0;
 
+    // ── Per-layer barrel config (mirrors G4 BarrelLayerConfig) ──
+    struct BarrelLayerConfig {
+      double radius, mat_width;
+      int    twist_segments, direction, n_sides;
+      double internal_angle, total_twist, actual_radius, in_radius;
+      double helix_angle;
+    };
+    std::vector<BarrelLayerConfig> m_barrel_layers;
 
+    // ── Debug layer config: arbitrary placement, choice of build method ──
+    struct DebugLayerConfig {
+      double x, y, z;
+      double rot_x, rot_y, rot_z;
+      double mat_width, twist_angle;
+      bool   use_legacy;
+    };
+    std::vector<DebugLayerConfig> m_debug_layers;
+
+    // ── Shared fiber volumes and surfaces (initialized once) ──
+    dd4hep::Volume         m_coreVol, m_clad1Vol, m_clad2Vol;
+    bool                   m_fiberVolsInit = false;
 
     struct Module {
       double      sign = 1.0, leftHoleSizeY = 0, rightHoleSizeY = 0;
@@ -64,17 +83,8 @@ namespace {
           : sign( sgn ), leftHoleSizeY( hl ), rightHoleSizeY( hr ), left( l ), right( r ) {}
       HELPER_CLASS_DEFAULTS( Module );
     };
-    std::map<std::string, Module>     m_modules;
-    // Unused: nothing calls registerDetElement() anymore 
-    // Kept commented in case a future cloning-style build
-    // (e.g. repeated stations) needs it.
-    // std::map<std::string, DetElement> m_detElements;
-    std::map<std::string, double>     HoleType;
-
-    // /// Utility function to register detector elements for cloning. Will all be deleted!
-    // void registerDetElement( const std::string& nam, DetElement de );
-    // /// Utility function to access detector elements for cloning. Will all be deleted!
-    // dd4hep::DetElement detElement( const std::string& nam ) const;
+    std::map<std::string, Module> m_modules;
+    std::map<std::string, double> HoleType;
 
     /// Initializing constructor
     SciFiBuild( dd4hep::Detector& description, xml_elt_t e, dd4hep::SensitiveDetector sens );
@@ -82,30 +92,24 @@ namespace {
     SciFiBuild( SciFiBuild&& )                 = delete;
     SciFiBuild( const SciFiBuild& )            = delete;
     SciFiBuild& operator=( const SciFiBuild& ) = delete;
-
-    /// Default destructor
     virtual ~SciFiBuild();
-    void build_fiber( dd4hep::Volume motherVol, dd4hep::Position pos );
+
+    void init_fiber_volumes();
+    void place_fiber( dd4hep::Volume motherVol, dd4hep::Transform3D tr );
+    void build_fiber( dd4hep::Volume motherVol, double x0, double y0,
+                      double twistAngle, double halfLen );
     dd4hep::Volume build_sipm();
-    void build_mat_slab2( dd4hep::Volume motherVol );
-    void build_layers();
-    void build_stations();
+    dd4hep::Assembly build_mat( double twistAngle, double layerMatWidth,
+                                double bendAngle = 0.0, int direction = 1 );
+    dd4hep::Assembly build_mat_legacy( double layerMatWidth );
+    void build_barrel_layer( dd4hep::Volume motherVol, const BarrelLayerConfig& cfg, int layerIdx );
+    void build_debug_layer( dd4hep::Volume motherVol, const DebugLayerConfig& cfg );
     void build_detector();
   };
-
-  // void SciFiBuild::registerDetElement( const std::string& nam, dd4hep::DetElement de ) { m_detElements[nam] = de; }
-  // dd4hep::DetElement SciFiBuild::detElement( const std::string& nam ) const {
-  //   auto i = m_detElements.find( nam );
-  //   if ( i == m_detElements.end() ) {
-  //     dd4hep::printout( dd4hep::ERROR, "SciFi-geo", "Attempt to access non-existing detector element %s", nam.c_str() );
-  //   }
-  //   return ( *i ).second;
-  // }
 
   /// Initializing constructor
   SciFiBuild::SciFiBuild( dd4hep::Detector& dsc, xml_elt_t e, dd4hep::SensitiveDetector sens )
       : dd4hep::xml::tools::VolumeBuilder( dsc, e, sens ) {
-    // Process debug flags
     xml_comp_t x_dbg = x_det.child( _U( debug ), false );
     if ( x_dbg ) {
       for ( xml_coll_t i( x_dbg, _U( item ) ); i; ++i ) {
@@ -115,15 +119,15 @@ namespace {
         if ( n == "build_stations" ) m_build_stations = c.attr<bool>( _U( value ) );
       }
     }
-    
-    fiber_radius               = dd4hep::_toDouble( "SciFi:fibreRadius" );
-    core_frac       = dd4hep::_toDouble( "SciFi:coreFraction" );
-    clad1_frac        = dd4hep::_toDouble( "SciFi:clad1Fraction" );
-    clad2_frac        = dd4hep::_toDouble( "SciFi:clad2Fraction" );
-    mat_width       = dd4hep::_toDouble( "SciFi:matWidth" );
+
+    // ── Shared parameters from XML constants ──
+    fiber_radius        = dd4hep::_toDouble( "SciFi:fibreRadius" );
+    core_frac           = dd4hep::_toDouble( "SciFi:coreFraction" );
+    clad1_frac          = dd4hep::_toDouble( "SciFi:clad1Fraction" );
+    clad2_frac          = dd4hep::_toDouble( "SciFi:clad2Fraction" );
+    mat_width           = dd4hep::_toDouble( "SciFi:matWidth" );
     fiber_length        = dd4hep::_toDouble( "SciFi:fibreLength" );
-    n_layers          = dd4hep::_toInt( "SciFi:nLayers" );
-    barrel_radius     = dd4hep::_toDouble( "SciFi:barrelRadius" );
+    n_layers            = dd4hep::_toInt( "SciFi:nLayers" );
     strip_width         = dd4hep::_toDouble( "SciFi:stripWidth" );
     strip_height        = dd4hep::_toDouble( "SciFi:stripHeight" );
     strip_thickness     = dd4hep::_toDouble( "SciFi:stripThickness" );
@@ -133,74 +137,156 @@ namespace {
     npixel_strip_height = dd4hep::_toInt( "SciFi:npixelPerStripHeight" );
     pixel_sensitive_ratio = dd4hep::_toDouble( "SciFi:pixelSensitiveRatio" );
 
+    // ── Parse <layer_barrel> children — each is one concentric barrel layer ──
+    for ( xml_coll_t li( x_det, _Unicode( layer_barrel ) ); li; ++li ) {
+      xml_comp_t x_layer = li;
+      BarrelLayerConfig cfg;
+      cfg.radius         = x_layer.attr<double>( _Unicode( radius ) );
+      cfg.mat_width      = x_layer.hasAttr( _Unicode( matWidth ) )
+                               ? x_layer.attr<double>( _Unicode( matWidth ) ) : mat_width;
+      cfg.twist_segments = x_layer.attr<int>( _Unicode( twistSegments ) );
+      cfg.direction      = x_layer.attr<int>( _Unicode( direction ) );
 
-  }
+      double half_w      = cfg.mat_width / 2.0;
+      cfg.n_sides        = (int)std::round( M_PI / std::asin( half_w / cfg.radius ) );
+      cfg.internal_angle = 2.0 * M_PI / cfg.n_sides;
+      cfg.total_twist    = cfg.internal_angle * cfg.twist_segments;
+      cfg.actual_radius  = half_w / std::sin( M_PI / cfg.n_sides );
+      cfg.in_radius      = cfg.actual_radius * std::cos( M_PI / cfg.n_sides );
+      cfg.helix_angle    = std::atan( cfg.actual_radius * cfg.total_twist / fiber_length );
 
-  SciFiBuild::~SciFiBuild() {
-    // for ( auto& d : m_detElements ) dd4hep::detail::destroyHandle( d.second );
-  }
+      dd4hep::printout( dd4hep::INFO, "SciFi-geo",
+          "+++ Barrel layer %d: R=%.1f mm  nSides=%d  twist=%.2f deg  helix=%.2f deg  dir=%+d  matW=%.1f mm",
+          (int)m_barrel_layers.size(), cfg.radius / dd4hep::mm, cfg.n_sides,
+          cfg.total_twist * 180.0 / M_PI, cfg.helix_angle * 180.0 / M_PI,
+          cfg.direction, cfg.mat_width / dd4hep::mm );
 
-  void SciFiBuild::build_fiber( dd4hep::Volume motherVol, dd4hep::Position pos ) {
-    // Places one fiber (core/clad1/clad2) into motherVol at pos.
-
-    static dd4hep::Volume         coreVol, clad1Vol, clad2Vol;
-    static dd4hep::OpticalSurface coreCladSurf, cladCladSurf;
-
-    if ( !coreVol.isValid() ) {  //this block is executed only once 
-      dd4hep::Material fibre_core  = description.material( "ScintCoreMaterial" );
-      dd4hep::Material fibre_clad1 = description.material( "InnerCladdingMaterial" );
-      dd4hep::Material fibre_clad2 = description.material( "OuterCladdingMaterial" );
-
-      double half_len = fiber_length / 2.0;
-      double core_r   = fiber_radius * core_frac;
-      double clad1_r  = fiber_radius * clad1_frac;
-      double clad2_r  = fiber_radius * clad2_frac;
-
-      dd4hep::Tube coreSolid( 0.0, core_r, half_len );    //Equivalent of G4Solid and G4Tube
-      dd4hep::Tube clad1Solid( core_r, clad1_r, half_len );
-      dd4hep::Tube clad2Solid( clad1_r, clad2_r, half_len );
-
-      coreVol  = dd4hep::Volume( "lvSciFiFiberCore", coreSolid, fibre_core ); //Equivalent of G4LogicalVolume
-      clad1Vol = dd4hep::Volume( "lvSciFiFiberClad1", clad1Solid, fibre_clad1 );
-      clad2Vol = dd4hep::Volume( "lvSciFiFiberClad2", clad2Solid, fibre_clad2 );
-
-      coreVol.setVisAttributes( description, "SciFi:FiberCoreVis" );
-      clad1Vol.setVisAttributes( description, "SciFi:FiberClad1Vis" );
-      clad2Vol.setVisAttributes( description, "SciFi:FiberClad2Vis" );
-
-      dd4hep::OpticalSurfaceManager surfMgr   = description.surfaceManager();
-      coreCladSurf                            = surfMgr.opticalSurface( "Core_InnerClad_Surface" );
-      cladCladSurf                            = surfMgr.opticalSurface( "InnerClad_OuterClad_Surface" );
-      dd4hep::OpticalSurface outerSurf        = surfMgr.opticalSurface( "OuterClad_Surface" );
-
-
-      dd4hep::SkinSurface( description, detector, "clad2_outer_surface", outerSurf, clad2Vol );
-
-      dd4hep::printout( dd4hep::DEBUG, "SciFi-geo",
-                        "+++ Built (once) fiber cross-section: core r=%.4f clad1 r=%.4f clad2 r=%.4f (mm)", core_r,
-                        clad1_r, clad2_r );
+      m_barrel_layers.push_back( cfg );
     }
 
-    dd4hep::PlacedVolume corePV  = motherVol.placeVolume( coreVol, pos );  //Equivalent of G4PVPlacement
-    dd4hep::PlacedVolume clad1PV = motherVol.placeVolume( clad1Vol, pos );
-    dd4hep::PlacedVolume clad2PV = motherVol.placeVolume( clad2Vol, pos );
+    // ── Parse <layer_debug> children — arbitrary single-mat placement for testing ──
+    for ( xml_coll_t li( x_det, _Unicode( layer_debug ) ); li; ++li ) {
+      xml_comp_t x_layer = li;
+      DebugLayerConfig cfg;
+      cfg.x           = x_layer.attr<double>( _Unicode( x ) );
+      cfg.y           = x_layer.attr<double>( _Unicode( y ) );
+      cfg.z           = x_layer.attr<double>( _Unicode( z ) );
+      cfg.rot_x       = x_layer.hasAttr( _Unicode( rotX ) )
+                            ? x_layer.attr<double>( _Unicode( rotX ) ) : 0.0;
+      cfg.rot_y       = x_layer.hasAttr( _Unicode( rotY ) )
+                            ? x_layer.attr<double>( _Unicode( rotY ) ) : 0.0;
+      cfg.rot_z       = x_layer.hasAttr( _Unicode( rotZ ) )
+                            ? x_layer.attr<double>( _Unicode( rotZ ) ) : 0.0;
+      cfg.mat_width   = x_layer.hasAttr( _Unicode( matWidth ) )
+                            ? x_layer.attr<double>( _Unicode( matWidth ) ) : mat_width;
+      cfg.twist_angle = x_layer.hasAttr( _Unicode( twistAngle ) )
+                            ? x_layer.attr<double>( _Unicode( twistAngle ) ) : 0.0;
+      cfg.use_legacy  = x_layer.hasAttr( _Unicode( useLegacy ) )
+                            ? x_layer.attr<bool>( _Unicode( useLegacy ) ) : false;
 
-    // Unique per call, since every fiber placement needs its own DetElement
-    static int fiberIdx = 0;
-    ++fiberIdx;
-    std::string fName = "SciFiFiber_" + std::to_string( fiberIdx );
+      dd4hep::printout( dd4hep::INFO, "SciFi-geo",
+          "+++ Debug layer: pos=(%.1f, %.1f, %.1f) mm  rot=(%.1f, %.1f, %.1f) deg  twist=%.2f deg  legacy=%s",
+          cfg.x / dd4hep::mm, cfg.y / dd4hep::mm, cfg.z / dd4hep::mm,
+          cfg.rot_x * 180.0 / M_PI, cfg.rot_y * 180.0 / M_PI, cfg.rot_z * 180.0 / M_PI,
+          cfg.twist_angle * 180.0 / M_PI, cfg.use_legacy ? "yes" : "no" );
 
-    dd4hep::DetElement coreDE( detector, fName + "CoreDE", 2 * fiberIdx );
-    dd4hep::DetElement clad1DE( detector, fName + "Clad1DE", 2 * fiberIdx + 1 );
-    coreDE.setPlacement( corePV );
-    clad1DE.setPlacement( clad1PV );
-
-    // BorderSurface on the two internal interfaces to account for roughness
-    dd4hep::BorderSurface( description, coreDE, fName + "_core_to_clad1", coreCladSurf, corePV, clad1PV );
-    dd4hep::BorderSurface( description, coreDE, fName + "_clad1_to_core", coreCladSurf, clad1PV, corePV );
-    dd4hep::BorderSurface( description, clad1DE, fName + "_clad1_to_clad2", cladCladSurf, clad1PV, clad2PV );
-    dd4hep::BorderSurface( description, clad1DE, fName + "_clad2_to_clad1", cladCladSurf, clad2PV, clad1PV );
+      m_debug_layers.push_back( cfg );
+    }
   }
+
+  SciFiBuild::~SciFiBuild() {}
+
+  // ── Fiber volume initialization (shared by straight and twisted placement) ──
+
+  void SciFiBuild::init_fiber_volumes() {
+    if ( m_fiberVolsInit ) return;
+    m_fiberVolsInit = true;
+
+    dd4hep::Material fibre_core  = description.material( "ScintCoreMaterial" );
+    dd4hep::Material fibre_clad1 = description.material( "InnerCladdingMaterial" );
+    dd4hep::Material fibre_clad2 = description.material( "OuterCladdingMaterial" );
+
+    double half_len = fiber_length / 2.0;
+    double core_r   = fiber_radius * core_frac;
+    double clad1_r  = fiber_radius * clad1_frac;
+    double clad2_r  = fiber_radius * clad2_frac;
+
+    dd4hep::Tube coreSolid( 0.0, core_r, half_len );
+    dd4hep::Tube clad1Solid( core_r, clad1_r, half_len );
+    dd4hep::Tube clad2Solid( clad1_r, clad2_r, half_len );
+
+    m_coreVol  = dd4hep::Volume( "lvSciFiFiberCore", coreSolid, fibre_core );
+    m_clad1Vol = dd4hep::Volume( "lvSciFiFiberClad1", clad1Solid, fibre_clad1 );
+    m_clad2Vol = dd4hep::Volume( "lvSciFiFiberClad2", clad2Solid, fibre_clad2 );
+
+    m_coreVol.setVisAttributes( description, "SciFi:FiberCoreVis" );
+    m_clad1Vol.setVisAttributes( description, "SciFi:FiberClad1Vis" );
+    m_clad2Vol.setVisAttributes( description, "SciFi:FiberClad2Vis" );
+
+    dd4hep::OpticalSurfaceManager surfMgr = description.surfaceManager();
+    dd4hep::OpticalSurface coreCladSurf = surfMgr.opticalSurface( "Core_InnerClad_Surface" );
+    dd4hep::OpticalSurface cladCladSurf = surfMgr.opticalSurface( "InnerClad_OuterClad_Surface" );
+    dd4hep::OpticalSurface outerSurf    = surfMgr.opticalSurface( "OuterClad_Surface" );
+
+    dd4hep::SkinSurface( description, detector, "core_skin",  coreCladSurf, m_coreVol );
+    dd4hep::SkinSurface( description, detector, "clad1_skin", cladCladSurf, m_clad1Vol );
+    dd4hep::SkinSurface( description, detector, "clad2_skin", outerSurf,    m_clad2Vol );
+
+    dd4hep::printout( dd4hep::DEBUG, "SciFi-geo",
+        "+++ Built (once) fiber cross-section: core r=%.4f clad1 r=%.4f clad2 r=%.4f (mm)",
+        core_r, clad1_r, clad2_r );
+  }
+
+  // ── Place one fiber (3 volumes) at given transform ──
+  // Optical surfaces are SkinSurfaces set once in init_fiber_volumes.
+
+  void SciFiBuild::place_fiber( dd4hep::Volume motherVol, dd4hep::Transform3D tr ) {
+    init_fiber_volumes();
+    motherVol.placeVolume( m_coreVol, tr );
+    motherVol.placeVolume( m_clad1Vol, tr );
+    motherVol.placeVolume( m_clad2Vol, tr );
+  }
+
+  // ── Place one fiber at grid position (x0,y0), with optional twist ──
+  // Mirrors G4 ConstructFiber: always a straight G4Tubs, only the placement changes.
+  // twistAngle = 0 → fiber at (x0, y0, 0) along z (straight mat)
+  // twistAngle ≠ 0 → start/end rotated by ∓φ/2, fiber tilted to span between twisted faces
+
+  void SciFiBuild::build_fiber( dd4hep::Volume motherVol, double x0, double y0,
+                                 double twistAngle, double halfLen ) {
+    double phi_half = twistAngle / 2.0;
+    double c = std::cos( phi_half );
+    double s = std::sin( phi_half );
+
+    // Start point (z = -halfLen), grid rotated by -φ/2
+    double x_start = x0 * c + y0 * s;
+    double y_start = -x0 * s + y0 * c;
+    // End point (z = +halfLen), grid rotated by +φ/2
+    double x_end = x0 * c - y0 * s;
+    double y_end = x0 * s + y0 * c;
+
+    double dx = x_end - x_start;
+    double dy = y_end - y_start;
+    double dz = 2.0 * halfLen;
+
+    double cx = ( x_start + x_end ) / 2.0;
+    double cy = ( y_start + y_end ) / 2.0;
+
+    dd4hep::Transform3D tr;
+    if ( std::abs( dx ) < 1e-12 && std::abs( dy ) < 1e-12 ) {
+      tr = dd4hep::Transform3D( dd4hep::RotationZYX(), dd4hep::Position( cx, cy, 0.0 ) );
+    } else {
+      double dirMag = std::sqrt( dx * dx + dy * dy + dz * dz );
+      double angle = std::acos( std::min( dz / dirMag, 1.0 ) );
+      double ax = -dy, ay = dx;
+      double aMag = std::sqrt( ax * ax + ay * ay );
+      ROOT::Math::AxisAngle rot( ROOT::Math::XYZVector( ax / aMag, ay / aMag, 0.0 ), angle );
+      tr = dd4hep::Transform3D( rot, dd4hep::Position( cx, cy, 0.0 ) );
+    }
+    place_fiber( motherVol, tr );
+  }
+
+  // ── SiPM array (unchanged) ──
 
   dd4hep::Volume SciFiBuild::build_sipm() {
     static dd4hep::Volume sipmVol, stripVol, pixelVol, sensitiveVol;
@@ -244,10 +330,10 @@ namespace {
       sensitiveVol = dd4hep::Volume( "lvSciFiPixelSensitive", sensitiveBase, description.material("SciFiEpoxy") );
       sensitiveVol.setVisAttributes( description.invisible() );
       sensitiveVol.setSensitiveDetector( sensitive );
-      
+
       // Vertical alignment of the strip/pixel row against the fiber stack
 
-      double y_dist_sipm = ( (0.210/0.250) * 2.0 * fiber_radius ) / 2.0;  //the local fiber-layer pitch used only inside the SiPM-placement 
+      double y_dist_sipm = ( (0.210/0.250) * 2.0 * fiber_radius ) / 2.0;  //the local fiber-layer pitch used only inside the SiPM-placement
       double y_strip    = y_dist_sipm * ( n_layers / 2.0 ) - fiber_radius / 2.0 - y_dist_sipm * (double)( n_layers / 2 ); //vertical alignment of the strip row
       double y_pix_base = y_dist_sipm * ( n_layers / 2.0 ) - fiber_radius + pixel_dim_y - y_dist_sipm * (double)( n_layers / 2 ); //vertical alignment of the pixel grid
 
@@ -287,82 +373,220 @@ namespace {
     return sipmVol;
   }
 
-  void SciFiBuild::build_mat_slab2( dd4hep::Volume motherVol ) {
+  // ── Legacy mat build (original code path, for debug comparison) ──
 
-    // Mat placement
-    double               phi0 = 0.0;
-    dd4hep::RotationZ    rot( phi0 + M_PI/2.0 );
-    dd4hep::Position      pos( barrel_radius*cos(phi0), barrel_radius*sin(phi0), 0.0 );
-    dd4hep::Transform3D  tr( rot, pos );
+  dd4hep::Assembly SciFiBuild::build_mat_legacy( double layerMatWidth ) {
+    dd4hep::Assembly matAsm( "lvSciFiMatLegacy" );
 
-    // Mat volume
-
-    double mat_halfw = mat_width / 2.0;
-    // Distance between fibers centers (horizontal and vertical)
-    double x_dist       = (0.275/0.250) * 2.0 * fiber_radius;
-    double y_dist       = (0.210/0.250) * 2.0 * fiber_radius;
-    double mat_half_h   = 0.5*( n_layers*y_dist + 2.0*fiber_radius ) + 0.2*dd4hep::mm;
+    double mat_halfw    = layerMatWidth / 2.0;
+    double x_dist       = ( 0.275 / 0.250 ) * 2.0 * fiber_radius;
+    double y_dist       = ( 0.210 / 0.250 ) * 2.0 * fiber_radius;
+    double mat_half_h   = 0.5 * ( n_layers * y_dist + 2.0 * fiber_radius ) + 0.2 * dd4hep::mm;
     double mat_half_len = fiber_length / 2.0;
 
-    dd4hep::Material matMat  = description.material( "EpoxyTi02" );
+    dd4hep::Material matMat = description.material( "EpoxyTi02" );
     dd4hep::Box      matSolid( mat_halfw, mat_half_h, mat_half_len );
     dd4hep::Volume   matVol( "lvSciFiMatSlab2", matSolid, matMat );
     matVol.setVisAttributes( description, "SciFi:MatVis" );
 
-    // Fiber placement in the mat volume
-
-    int    n_fibers_x   = (int)std::floor( 2.0*(mat_halfw - fiber_radius/2.0) / x_dist );
+    int    n_fibers_x   = (int)std::floor( 2.0 * ( mat_halfw - fiber_radius / 2.0 ) / x_dist );
     int    n_fibers_y   = n_layers;
-    double center_idx_x = (n_fibers_x - 1.0) / 2.0;
-    double center_idx_y = (n_fibers_y - 1.0) / 2.0;
+    double center_idx_x = ( n_fibers_x - 1.0 ) / 2.0;
+    double center_idx_y = ( n_fibers_y - 1.0 ) / 2.0;
 
-
-    for (int j = 0; j < n_fibers_y; ++j) {
-      double x_displ = (j % 2 == 0) ? -x_dist/4.0 : x_dist/4.0;
-      double y_pos   = (center_idx_y - j) * y_dist;
-      for (int k = 0; k < n_fibers_x; ++k) {
-        double x_pos = (k - center_idx_x) * x_dist + x_displ;
-        build_fiber( matVol, dd4hep::Position(x_pos, y_pos, 0.0) );
+    for ( int j = 0; j < n_fibers_y; ++j ) {
+      double x_displ = ( j % 2 == 0 ) ? -x_dist / 4.0 : x_dist / 4.0;
+      double y_pos   = ( center_idx_y - j ) * y_dist;
+      for ( int k = 0; k < n_fibers_x; ++k ) {
+        double x_pos = ( k - center_idx_x ) * x_dist + x_displ;
+        build_fiber( matVol, x_pos, y_pos, 0.0, mat_half_len );
       }
     }
 
-    // SiPM arrays at the two ends of the mat
+    matAsm.placeVolume( matVol );
 
     double sipm_half_z = ( pixel_thickness + strip_thickness + air_gap_sensitive ) / 2.0;
     dd4hep::Volume sipmVol = build_sipm();
 
-    dd4hep::Transform3D tr_ep1 = tr * dd4hep::Transform3D( dd4hep::RotationY(M_PI),
-                                  dd4hep::Position(0, 0, -(mat_half_len + sipm_half_z)) );  // 180deg-flipped end
-    dd4hep::Transform3D tr_ep2 = tr * dd4hep::Transform3D( dd4hep::RotationY(0.0),
-                                  dd4hep::Position(0, 0,  (mat_half_len + sipm_half_z)) );  // unflipped end
+    dd4hep::PlacedVolume sipm1PV = matAsm.placeVolume( sipmVol,
+        dd4hep::Transform3D( dd4hep::RotationY( M_PI ),
+                             dd4hep::Position( 0, 0, -( mat_half_len + sipm_half_z ) ) ) );
+    sipm1PV.addPhysVolID( "side", 0 );
+    dd4hep::PlacedVolume sipm2PV = matAsm.placeVolume( sipmVol,
+        dd4hep::Transform3D( dd4hep::RotationY( 0.0 ),
+                             dd4hep::Position( 0, 0, +( mat_half_len + sipm_half_z ) ) ) );
+    sipm2PV.addPhysVolID( "side", 1 );
 
-    dd4hep::PlacedVolume sipm1PV = motherVol.placeVolume( sipmVol, tr_ep1 );
-    sipm1PV.addPhysVolID( "side", 0 ); //back readout
-    dd4hep::PlacedVolume sipm2PV = motherVol.placeVolume( sipmVol, tr_ep2 );
-    sipm2PV.addPhysVolID( "side", 1 ); //front readout
+    dd4hep::printout( dd4hep::INFO, "SciFi-geo",
+        "+++ Built legacy mat: nFibersX=%d nFibersY=%d", n_fibers_x, n_fibers_y );
 
-
-    // Place the mat volume in the mother volume
-    motherVol.placeVolume( matVol, tr );
-
+    return matAsm;
   }
+
+  // ── Build one mat assembly (twisted or straight slab + two SiPMs) ──
+  // twistAngle = 0 → straight mat
+  // twistAngle ≠ 0 → twisted barrel mat (EightPointSolid, tilted fibers)
+
+  dd4hep::Assembly SciFiBuild::build_mat( double twistAngle, double layerMatWidth,
+                                           double bendAngle, int direction ) {
+    dd4hep::Assembly matAsm( "lvSciFiMat" );
+
+    double mat_halfw    = layerMatWidth / 2.0;
+    double x_dist       = ( 0.275 / 0.250 ) * 2.0 * fiber_radius;
+    double y_dist       = ( 0.210 / 0.250 ) * 2.0 * fiber_radius;
+    double mat_half_h   = 0.5 * ( n_layers * y_dist + 2.0 * fiber_radius ) + 0.2 * dd4hep::mm;
+    double mat_half_len = fiber_length / 2.0;
+
+    double dx = mat_halfw;
+    double dy = mat_half_h;
+    bool twisted = std::abs( twistAngle ) > 1e-9;
+
+    // ── Slab solid: EightPointSolid (Arb8) when twisted, Box when straight ──
+    dd4hep::Material matMat = description.material( "EpoxyTi02" );
+    dd4hep::Solid slabSolid;
+
+    if ( twisted ) {
+      double c = std::cos( twistAngle / 2.0 );
+      double s = std::sin( twistAngle / 2.0 );
+
+      // Bottom face (z = -dz), rotated by -φ/2
+      // Top face    (z = +dz), rotated by +φ/2
+      double vertices[16];
+      vertices[0]  = -dx * c - dy * s;  vertices[1]  =  dx * s - dy * c;
+      vertices[2]  =  dx * c - dy * s;  vertices[3]  = -dx * s - dy * c;
+      vertices[4]  =  dx * c + dy * s;  vertices[5]  = -dx * s + dy * c;
+      vertices[6]  = -dx * c + dy * s;  vertices[7]  =  dx * s + dy * c;
+      vertices[8]  = -dx * c + dy * s;  vertices[9]  = -dx * s - dy * c;
+      vertices[10] =  dx * c + dy * s;  vertices[11] =  dx * s - dy * c;
+      vertices[12] =  dx * c - dy * s;  vertices[13] =  dx * s + dy * c;
+      vertices[14] = -dx * c - dy * s;  vertices[15] = -dx * s + dy * c;
+
+      slabSolid = dd4hep::EightPointSolid( mat_half_len, vertices );
+    } else {
+      slabSolid = dd4hep::Box( dx, dy, mat_half_len );
+    }
+
+    dd4hep::Volume slabVol( "lvSciFiMatSlab2", slabSolid, matMat );
+    slabVol.setVisAttributes( description, "SciFi:MatVis" );
+
+    // ── Fiber placement ──
+
+    int    n_fibers_x   = (int)std::floor( 2.0 * ( mat_halfw - fiber_radius / 2.0 ) / x_dist );
+    int    n_fibers_y   = n_layers;
+    double center_idx_x = ( n_fibers_x - 1.0 ) / 2.0;
+    double center_idx_y = ( n_fibers_y - 1.0 ) / 2.0;
+
+    for ( int j = 0; j < n_fibers_y; ++j ) {
+      double x_displ = ( j % 2 == 0 ) ? -x_dist / 4.0 : x_dist / 4.0;
+      double y_pos   = ( center_idx_y - j ) * y_dist;
+      for ( int k = 0; k < n_fibers_x; ++k ) {
+        double x_pos = ( k - center_idx_x ) * x_dist + x_displ;
+        build_fiber( slabVol, x_pos, y_pos, twistAngle, mat_half_len );
+      }
+    }
+
+    // ── Slab placement with helix tilt (matches G4: rotSlab2.rotateY(bendAngle * dir)) ──
+    double dir_d = (double)direction;
+    dd4hep::Rotation3D rotSlab2( dd4hep::RotationY( bendAngle * dir_d ) );
+    matAsm.placeVolume( slabVol, dd4hep::Transform3D( rotSlab2, dd4hep::Position( 0, 0, 0 ) ) );
+
+    // ── SiPM arrays at both ends ──
+    // No flex sections → SiPMs sit flush against the twisted slab faces.
+    // In slab-local: -z face twisted by -φ/2, +z face by +φ/2.
+    // EP1: RotZ(-φ/2) * RotX(π) — twist to match face, flip Z (face outward) while preserving X
+    // EP2: RotZ(+φ/2)           — twist to match face, naturally faces +z
+    // Then rotSlab2 takes both to assembly frame.
+
+    double sipm_half_z = ( pixel_thickness + strip_thickness + air_gap_sensitive ) / 2.0;
+    dd4hep::Volume sipmVol = build_sipm();
+
+    // EP1 (SiPM at -z end)
+    dd4hep::Rotation3D rotEP1 = rotSlab2
+        * dd4hep::Rotation3D( dd4hep::RotationZ( -twistAngle / 2.0 ) )
+        * dd4hep::Rotation3D( dd4hep::RotationX( M_PI ) );
+    ROOT::Math::XYZVector posEP1_v = rotSlab2(
+        ROOT::Math::XYZVector( 0, 0, -( mat_half_len + sipm_half_z ) ) );
+    dd4hep::Transform3D tr_ep1( rotEP1, dd4hep::Position( posEP1_v.x(), posEP1_v.y(), posEP1_v.z() ) );
+
+    // EP2 (SiPM at +z end)
+    dd4hep::Rotation3D rotEP2 = rotSlab2
+        * dd4hep::Rotation3D( dd4hep::RotationZ( twistAngle / 2.0 ) );
+    ROOT::Math::XYZVector posEP2_v = rotSlab2(
+        ROOT::Math::XYZVector( 0, 0, +( mat_half_len + sipm_half_z ) ) );
+    dd4hep::Transform3D tr_ep2( rotEP2, dd4hep::Position( posEP2_v.x(), posEP2_v.y(), posEP2_v.z() ) );
+
+    dd4hep::PlacedVolume sipm1PV = matAsm.placeVolume( sipmVol, tr_ep1 );
+    sipm1PV.addPhysVolID( "side", 0 );
+    dd4hep::PlacedVolume sipm2PV = matAsm.placeVolume( sipmVol, tr_ep2 );
+    sipm2PV.addPhysVolID( "side", 1 );
+
+    dd4hep::printout( dd4hep::INFO, "SciFi-geo",
+        "+++ Built mat: twist=%.3f deg  bend=%.3f deg  dir=%+d  nFibersX=%d nFibersY=%d",
+        twistAngle * 180.0 / M_PI, bendAngle * 180.0 / M_PI, direction,
+        n_fibers_x, n_fibers_y );
+
+    return matAsm;
+  }
+
+  // ── Place all mats for one barrel layer around the circumference ──
+  // Mirrors G4 PlaceFullBarrelLayer → PlaceSingleBarrelMat
+
+  void SciFiBuild::build_barrel_layer( dd4hep::Volume motherVol,
+                                        const BarrelLayerConfig& cfg, int layerIdx ) {
+    double twistAngle = (double)cfg.direction * cfg.total_twist;
+    dd4hep::Assembly matAsm = build_mat( twistAngle, cfg.mat_width,
+                                          cfg.helix_angle, cfg.direction );
+
+    dd4hep::printout( dd4hep::INFO, "SciFi-geo",
+        "+++ Placing %d barrel mat(s) for layer %d at R=%.1f mm",
+        cfg.n_sides, layerIdx, cfg.in_radius / dd4hep::mm );
+
+    for ( int i = 0; i < cfg.n_sides; ++i ) {
+      double phi_start = i * cfg.internal_angle;
+      double phi_mid   = phi_start + (double)cfg.direction * cfg.total_twist / 2.0;
+
+      dd4hep::RotationZ rot( phi_mid + M_PI / 2.0 );
+      dd4hep::Position  pos( cfg.in_radius * std::cos( phi_mid ),
+                             cfg.in_radius * std::sin( phi_mid ), 0.0 );
+
+      dd4hep::PlacedVolume pv = motherVol.placeVolume( matAsm, dd4hep::Transform3D( rot, pos ) );
+      pv.addPhysVolID( "layer", layerIdx );
+      pv.addPhysVolID( "mat", i );
+    }
+  }
+
+  // ── Place a single debug mat at arbitrary position/orientation ──
+
+  void SciFiBuild::build_debug_layer( dd4hep::Volume motherVol, const DebugLayerConfig& cfg ) {
+    dd4hep::Assembly matAsm = cfg.use_legacy
+        ? build_mat_legacy( cfg.mat_width )
+        : build_mat( cfg.twist_angle, cfg.mat_width );
+
+    dd4hep::RotationZYX rot( cfg.rot_z, cfg.rot_y, cfg.rot_x );
+    dd4hep::Position    pos( cfg.x, cfg.y, cfg.z );
+
+    dd4hep::PlacedVolume pv = motherVol.placeVolume( matAsm, dd4hep::Transform3D( rot, pos ) );
+    pv.addPhysVolID( "mat", 0 );
+  }
+
+  // ── Top-level detector build ──
 
   void SciFiBuild::build_detector() {
     dd4hep::PlacedVolume pv;
     dd4hep::Assembly     scifi_vol( "lvSciFi" );
 
     scifi_vol.setVisAttributes( description.invisible() );
-    sensitive.setType( "tracker" ); //the G4 sensitive detector class used will be Geant4SimpleTrackerAction
+    sensitive.setType( "tracker" );
     load( x_det, "include" );
 
-    // Detailed per-fiber model
-    build_mat_slab2( scifi_vol );
+    for ( int li = 0; li < (int)m_barrel_layers.size(); ++li )
+      build_barrel_layer( scifi_vol, m_barrel_layers[li], li );
 
-    //xml_h x_tr = x_det.child( _U( transformation ) );
-    pv = placeDetector( scifi_vol);
-    pv.addPhysVolID( "system", id ); 
-    //"system" is the name of the field in the xml file, "id" is the bitfield value of the field
-    //In this case the ID of the SciFiBarrel is set to 3 in the xml file of ALLEGRO
+    for ( const auto& dbg : m_debug_layers )
+      build_debug_layer( scifi_vol, dbg );
+
+    pv = placeDetector( scifi_vol );
+    pv.addPhysVolID( "system", id );
   }
 } // namespace
 
@@ -372,4 +596,3 @@ static dd4hep::Ref_t create_element( dd4hep::Detector& description, xml_h e, dd4
   return builder.detector;
 }
 DECLARE_DETELEMENT( LHCb_SciFi_geo_v1_0, create_element )
-

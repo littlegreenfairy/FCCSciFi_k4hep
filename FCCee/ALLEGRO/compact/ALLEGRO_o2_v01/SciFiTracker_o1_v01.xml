@@ -2,57 +2,45 @@
 
 <readouts>
     <readout name="SciFiTrackerCollection">
-        <id>system:5,side:1,strip:10,pixelX:3,pixelY:5</id>
-        <!-- the system field identifies the subdetector -->
+        <id>system:5,layer:5,mat:10,side:1,strip:10,pixelX:3,pixelY:5</id>
     </readout>
 </readouts>
 
 <display>
-  <vis name="SciFi:FiberCoreVis"  r="0.9" g="0.9" b="0.1" alpha="1.0" showDaughters="true" visible="true"/>
-  <vis name="SciFi:FiberClad1Vis" r="0.5" g="0.8" b="1.0" alpha="0.6" showDaughters="true" visible="true"/>
-  <vis name="SciFi:FiberClad2Vis" r="0.3" g="0.5" b="0.9" alpha="0.4" showDaughters="true" visible="true"/>
-  <vis name="SciFi:MatVis"        r="0.8" g="0.8" b="0.8" alpha="0.15" showDaughters="true" visible="true"/>
+  <vis name="SciFi:FiberCoreVis"  r="0.9" g="0.9" b="0.1" alpha="1.0" showDaughters="false" visible="false"/>
+  <vis name="SciFi:FiberClad1Vis" r="0.5" g="0.8" b="1.0" alpha="0.6" showDaughters="false" visible="false"/>
+  <vis name="SciFi:FiberClad2Vis" r="0.3" g="0.5" b="0.9" alpha="0.4" showDaughters="false" visible="false"/>
+  <vis name="SciFi:MatVis"        r="0.6" g="0.85" b="1.0" alpha="0.3"  showDaughters="false" visible="true"/>
+  <vis name="SciFi:SiPMVis"       r="0.2" g="0.2"  b="0.2" alpha="0.9" showDaughters="false" visible="true"/>
 </display>
-
-<!-- SciFi tracker parameters -->
 
 <define>
 
-<!-- Mat Parameters -->
-
+<!-- Fiber stack layers per mat -->
 <constant name = "SciFi:nLayers"  value = "4"/>
-<!-- SciFi:matWidth is defined once, in DectDimensions.xml, to avoid a silent duplicate-definition conflict -->
-<constant name = "SciFi:bendAngle" value = "10.0*deg"/>
-<constant name = "SciFi:bendDirection" value = "-1"/>
-<constant name = "SciFi:twistAngle" value = "0.0*deg"/>
-
-<!-- For now simulating only 1 mat from station 2 layer 1 -->
-<constant name = "SciFi:barrelRadius"  value = "886.8*mm"/>
-
 
 <!-- SCSF-78 fibre parameters -->
-<constant name = "SciFi:fibreRadius"  value = "0.125*mm"/>
-<!-- SciFi:fibreLength is defined once, in DectDimensions.xml, to avoid a silent duplicate-definition conflict -->
-<constant name = "SciFi:coreFraction"  value = "0.88"/>
+<constant name = "SciFi:fibreRadius"    value = "0.125*mm"/>
+<constant name = "SciFi:coreFraction"   value = "0.88"/>
 <constant name = "SciFi:clad1Fraction"  value = "0.94"/>
 <constant name = "SciFi:clad2Fraction"  value = "1.0"/>
 <constant name = "SciFi:decayTimeFast"  value = "1.2"/>
 <constant name = "SciFi:decayTimeSlow"  value = "1.2"/>
-<constant name = "SciFi:yieldRatio"  value = "0.8"/>
+<constant name = "SciFi:yieldRatio"     value = "0.8"/>
 
-<constant name = "SciFi:interfaceSigmaAlpha"  value = "14e-4"/>
+<constant name = "SciFi:interfaceSigmaAlpha" value = "14e-4"/>
 
 <!-- SiPM parameters -->
+<constant name = "SciFi:airGapSensitive"     value = "0.05*mm"/>
+<constant name = "SciFi:stripThickness"      value = "0.0123*mm"/>
+<constant name = "SciFi:stripWidth"          value = "0.25*mm"/>
+<constant name = "SciFi:stripHeight"         value = "1.6*mm"/>
+<constant name = "SciFi:npixelPerStripWidth" value = "5"/>
+<constant name = "SciFi:npixelPerStripHeight" value = "32"/>
+<constant name = "SciFi:pixelSensitiveRatio" value = "0.67"/>
+<constant name = "SciFi:pixelThickness"      value = "0.25*mm"/>
 
-<constant name = "SciFi:airGapSensitive"          value = "0.05*mm"/>
-<constant name = "SciFi:stripThickness"           value = "0.0123*mm"/>
-<constant name = "SciFi:stripWidth"               value = "0.25*mm"/>
-<constant name = "SciFi:stripHeight"              value = "1.6*mm"/>
-<constant name = "SciFi:npixelPerStripWidth"      value = "5"/>
-<constant name = "SciFi:npixelPerStripHeight"     value = "32"/>
-<constant name = "SciFi:pixelSensitiveRatio"      value = "0.67"/>
-<constant name = "SciFi:pixelThickness"           value = "0.25*mm"/>
-
+<!-- SciFi:matWidth and SciFi:fibreLength are defined in DectDimensions.xml -->
 
 </define>
 
@@ -67,6 +55,42 @@
       type="LHCb_SciFi_geo_v1_0"
       readout="SciFiTrackerCollection"
       >
+    <!-- Barrel layers: each <layer_barrel> is one concentric ring of mats.
+         radius        — nominal barrel radius [mm]
+         matWidth      — mat face width (optional, defaults to SciFi:matWidth)
+         twistSegments — number of polygon facets spanned per mat
+         direction     — +1 (CW) or -1 (CCW) helical winding
+    -->
+    <!-- ═══ Barrel layers (commented out — uncomment to build full barrel) ═══ -->
+    <!-- <layer_barrel radius="338.8*mm"  twistSegments="2" direction="1"/> -->
+    <!-- <layer_barrel radius="359.8*mm"  twistSegments="2" direction="-1"/> -->
+    <!-- <layer_barrel radius="886.8*mm"  twistSegments="3" direction="1"/> -->
+    <!-- <layer_barrel radius="907.8*mm"  twistSegments="3" direction="-1"/> -->
+    <!-- <layer_barrel radius="1434.6*mm" twistSegments="4" direction="1"/> -->
+    <!-- <layer_barrel radius="1455.6*mm" twistSegments="4" direction="-1"/> -->
+    <!-- <layer_barrel radius="1982.6*mm" twistSegments="4" direction="1"/> -->
+    <!-- <layer_barrel radius="2003.6*mm" twistSegments="4" direction="-1"/> -->
+-
+    <!-- ═══ Endcap layers: flat mat disks at ±z ═══
+         zPosition   — z coordinate of endcap plane [mm]
+         endCapSide  — full side length of square endcap (default 4050mm)
+         beamHole    — side of central square beam-hole cutout (default 200mm)
+         matWidth    — mat tiling width (optional, defaults to SciFi:matWidth)
+         direction   — fiber axis: "x" or "y" (stereo pair)
+    -->
+    <layer_endcap zPosition="+2500*mm" endCapSide="4050*mm" beamHole="200*mm" direction="x"/>
+    <layer_endcap zPosition="+2520*mm" endCapSide="4050*mm" beamHole="200*mm" direction="y"/>
+    <layer_endcap zPosition="-2500*mm" endCapSide="4050*mm" beamHole="200*mm" direction="x"/>
+    <layer_endcap zPosition="-2520*mm" endCapSide="4050*mm" beamHole="200*mm" direction="y"/>
+
+    <!-- ═══ Two-layer barrel doublet for testing ═══ -->
+    <!-- <layer_barrel radius="886.8*mm" twistSegments="3" direction="1"/> -->
+    <!-- <layer_barrel radius="907.8*mm" twistSegments="3" direction="-1"/> -->
+    <!-- <layer_debug x="886.8*mm" y="0" z="0" rotZ="90*deg" twistAngle="0.25*rad"/> -->
+    <!-- ═══ Other debug examples (commented out) ═══
+
+    <layer_debug x="886.8*mm" y="0" z="0" rotZ="90*deg" useLegacy="true"/>
+    -->
   </detector>
 </detectors>
 

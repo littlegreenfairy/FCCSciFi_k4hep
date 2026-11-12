@@ -52,7 +52,7 @@ namespace sim {
     G4double energy     = step->GetTrack()->GetKineticEnergy();
     G4double pde        = eff->Value(energy);
     bool     passed_pde = (G4UniformRand() <= pde);
-    print("+++ PDE lookup: energy(eV)=%f  pde=%f  passed=%d", energy / CLHEP::eV, pde, passed_pde);
+    //print("+++ PDE lookup: energy(eV)=%f  pde=%f  passed=%d", energy / CLHEP::eV, pde, passed_pde);
     if (!passed_pde) return true; // absorbed but not detected, no hit
 
     typedef Geant4Tracker::Hit Hit;

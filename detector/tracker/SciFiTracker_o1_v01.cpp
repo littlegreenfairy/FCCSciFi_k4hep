@@ -63,6 +63,14 @@ namespace {
     };
     std::vector<BarrelLayerConfig> m_barrel_layers;
 
+    // ── Endcap layer config ──
+    struct EndCapLayerConfig {
+      double z_position, endcap_half, mat_half_width, beam_hole_half;
+      int    n_mats, layer_index;
+      bool   fiber_along_x;
+    };
+    std::vector<EndCapLayerConfig> m_endcap_layers;
+
     // ── Debug layer config: arbitrary placement, choice of build method ──
     struct DebugLayerConfig {
       double x, y, z;
@@ -100,9 +108,11 @@ namespace {
                       double twistAngle, double halfLen );
     dd4hep::Volume build_sipm();
     dd4hep::Assembly build_mat( double twistAngle, double layerMatWidth,
-                                double bendAngle = 0.0, int direction = 1 );
+                                double bendAngle = 0.0, int direction = 1,
+                                double fiberLen = -1.0 );
     dd4hep::Assembly build_mat_legacy( double layerMatWidth );
     void build_barrel_layer( dd4hep::Volume motherVol, const BarrelLayerConfig& cfg, int layerIdx );
+    void build_endcap_layer( dd4hep::Volume motherVol, const EndCapLayerConfig& cfg );
     void build_debug_layer( dd4hep::Volume motherVol, const DebugLayerConfig& cfg );
     void build_detector();
   };
@@ -162,6 +172,37 @@ namespace {
           cfg.direction, cfg.mat_width / dd4hep::mm );
 
       m_barrel_layers.push_back( cfg );
+    }
+
+    // ── Parse <layer_endcap> children — endcap disk layers ──
+    int ecIdx = 0;
+    for ( xml_coll_t li( x_det, _Unicode( layer_endcap ) ); li; ++li ) {
+      xml_comp_t x_layer = li;
+      EndCapLayerConfig cfg;
+      cfg.z_position    = x_layer.attr<double>( _Unicode( zPosition ) );
+      double endcap_side = x_layer.hasAttr( _Unicode( endCapSide ) )
+                               ? x_layer.attr<double>( _Unicode( endCapSide ) ) : 4050.0 * dd4hep::mm;
+      double mw          = x_layer.hasAttr( _Unicode( matWidth ) )
+                               ? x_layer.attr<double>( _Unicode( matWidth ) ) : mat_width;
+      double beam_hole   = x_layer.hasAttr( _Unicode( beamHole ) )
+                               ? x_layer.attr<double>( _Unicode( beamHole ) ) : 200.0 * dd4hep::mm;
+      std::string dir_s  = x_layer.hasAttr( _Unicode( direction ) )
+                               ? x_layer.attr<std::string>( _Unicode( direction ) ) : "x";
+
+      cfg.endcap_half    = endcap_side / 2.0;
+      cfg.mat_half_width = mw / 2.0;
+      cfg.beam_hole_half = beam_hole / 2.0;
+      cfg.n_mats         = (int)std::ceil( endcap_side / mw );
+      cfg.fiber_along_x  = ( dir_s == "x" || dir_s == "X" );
+      cfg.layer_index    = (int)m_barrel_layers.size() + ecIdx;
+
+      dd4hep::printout( dd4hep::INFO, "SciFi-geo",
+          "+++ Endcap layer %d: z=%.1f mm  side=%.1f mm  beamHole=%.1f mm  nMats=%d  fiber=%s  matW=%.1f mm",
+          ecIdx, cfg.z_position / dd4hep::mm, endcap_side / dd4hep::mm,
+          beam_hole / dd4hep::mm, cfg.n_mats, dir_s.c_str(), mw / dd4hep::mm );
+
+      m_endcap_layers.push_back( cfg );
+      ++ecIdx;
     }
 
     // ── Parse <layer_debug> children — arbitrary single-mat placement for testing ──
@@ -428,14 +469,15 @@ namespace {
   // twistAngle ≠ 0 → twisted barrel mat (EightPointSolid, tilted fibers)
 
   dd4hep::Assembly SciFiBuild::build_mat( double twistAngle, double layerMatWidth,
-                                           double bendAngle, int direction ) {
+                                           double bendAngle, int direction,
+                                           double fiberLen ) {
     dd4hep::Assembly matAsm( "lvSciFiMat" );
 
     double mat_halfw    = layerMatWidth / 2.0;
     double x_dist       = ( 0.275 / 0.250 ) * 2.0 * fiber_radius;
     double y_dist       = ( 0.210 / 0.250 ) * 2.0 * fiber_radius;
     double mat_half_h   = 0.5 * ( n_layers * y_dist + 2.0 * fiber_radius ) + 0.2 * dd4hep::mm;
-    double mat_half_len = fiber_length / 2.0;
+    double mat_half_len = ( fiberLen > 0.0 ? fiberLen : fiber_length ) / 2.0;
 
     double dx = mat_halfw;
     double dy = mat_half_h;
@@ -555,6 +597,108 @@ namespace {
     }
   }
 
+  // ── Place one endcap layer: tile mats in the transverse direction ──
+  // Mirrors G4 PlaceEndCapLayer.  Fibers run along one global axis,
+  // mats tile along the other.  A square beam hole is cut from the centre;
+  // mats overlapping the hole are trimmed, and cross-arm short-fiber mats
+  // fill the gap on each side.
+
+  void SciFiBuild::build_endcap_layer( dd4hep::Volume motherVol, const EndCapLayerConfig& cfg ) {
+    double fullFiberLen = cfg.endcap_half * 2.0;
+
+    // Orientation rotation: mat-local X=tiling, Y=stack, Z=fiber
+    // fiberAlongX: local Z → global X, local X → global Y
+    // fiberAlongY: local Z → global Y, local X → global X
+    dd4hep::Rotation3D R_layer;
+    if ( cfg.fiber_along_x ) {
+      R_layer = dd4hep::Rotation3D( dd4hep::RotationX( M_PI / 2.0 ) )
+              * dd4hep::Rotation3D( dd4hep::RotationY( M_PI / 2.0 ) );
+    } else {
+      R_layer = dd4hep::Rotation3D( dd4hep::RotationX( -M_PI / 2.0 ) );
+    }
+
+    dd4hep::printout( dd4hep::INFO, "SciFi-geo",
+        "+++ Placing endcap layer %d: z=%.1f mm  nMats=%d  fiber=%s  beamHole=%.1f mm",
+        cfg.layer_index, cfg.z_position / dd4hep::mm, cfg.n_mats,
+        cfg.fiber_along_x ? "X" : "Y", cfg.beam_hole_half * 2.0 / dd4hep::mm );
+
+    int subIdx = 0;
+
+    for ( int k = 0; k < cfg.n_mats; ++k ) {
+      double xOffset = ( k - ( cfg.n_mats - 1 ) / 2.0 ) * 2.0 * cfg.mat_half_width;
+      double lo = xOffset - cfg.mat_half_width;
+      double hi = xOffset + cfg.mat_half_width;
+
+      struct Piece { double center, hw; };
+      std::vector<Piece> pieces;
+
+      bool overlapsHole = ( cfg.beam_hole_half > 0.0 ) &&
+                          ( lo < cfg.beam_hole_half ) && ( hi > -cfg.beam_hole_half );
+
+      if ( !overlapsHole ) {
+        pieces.push_back( { xOffset, cfg.mat_half_width } );
+      } else {
+        if ( lo < -cfg.beam_hole_half ) {
+          double hw = ( -cfg.beam_hole_half - lo ) / 2.0;
+          pieces.push_back( { lo + hw, hw } );
+        }
+        if ( hi > cfg.beam_hole_half ) {
+          double hw = ( hi - cfg.beam_hole_half ) / 2.0;
+          pieces.push_back( { cfg.beam_hole_half + hw, hw } );
+        }
+      }
+
+      for ( const auto& piece : pieces ) {
+        double pieceWidth = piece.hw * 2.0;
+        dd4hep::Assembly matAsm = build_mat( 0.0, pieceWidth, 0.0, 1, fullFiberLen );
+
+        ROOT::Math::XYZVector localOff( piece.center, 0.0, 0.0 );
+        ROOT::Math::XYZVector globalOff = R_layer( localOff );
+        dd4hep::Position pos( globalOff.x(), globalOff.y(),
+                              globalOff.z() + cfg.z_position );
+
+        dd4hep::PlacedVolume pv = motherVol.placeVolume(
+            matAsm, dd4hep::Transform3D( R_layer, pos ) );
+        pv.addPhysVolID( "layer", cfg.layer_index );
+        pv.addPhysVolID( "mat", subIdx );
+        ++subIdx;
+      }
+
+      // Cross-arm mats: inside the beam-hole tiling strip, fill with
+      // shorter-fiber mats running from beam-hole edge to endcap edge.
+      if ( overlapsHole && cfg.endcap_half > cfg.beam_hole_half ) {
+        double innerLo = std::max( lo, -cfg.beam_hole_half );
+        double innerHi = std::min( hi,  cfg.beam_hole_half );
+        if ( innerHi > innerLo ) {
+          double innerHW     = ( innerHi - innerLo ) / 2.0;
+          double innerCenter = ( innerLo + innerHi ) / 2.0;
+          double fiberHalf   = ( cfg.endcap_half - cfg.beam_hole_half ) / 2.0;
+          double fiberCenter = cfg.beam_hole_half + fiberHalf;
+          double shortFiberLen = fiberHalf * 2.0;
+
+          for ( int fside = -1; fside <= 1; fside += 2 ) {
+            double fiberOff = fside * fiberCenter;
+            dd4hep::Assembly cfAsm = build_mat( 0.0, innerHW * 2.0, 0.0, 1, shortFiberLen );
+
+            ROOT::Math::XYZVector localOff( innerCenter, 0.0, fiberOff );
+            ROOT::Math::XYZVector globalOff = R_layer( localOff );
+            dd4hep::Position pos( globalOff.x(), globalOff.y(),
+                                  globalOff.z() + cfg.z_position );
+
+            dd4hep::PlacedVolume pv = motherVol.placeVolume(
+                cfAsm, dd4hep::Transform3D( R_layer, pos ) );
+            pv.addPhysVolID( "layer", cfg.layer_index );
+            pv.addPhysVolID( "mat", subIdx );
+            ++subIdx;
+          }
+        }
+      }
+    }
+
+    dd4hep::printout( dd4hep::INFO, "SciFi-geo",
+        "+++ Placed %d endcap mat piece(s) for layer %d", subIdx, cfg.layer_index );
+  }
+
   // ── Place a single debug mat at arbitrary position/orientation ──
 
   void SciFiBuild::build_debug_layer( dd4hep::Volume motherVol, const DebugLayerConfig& cfg ) {
@@ -581,6 +725,9 @@ namespace {
 
     for ( int li = 0; li < (int)m_barrel_layers.size(); ++li )
       build_barrel_layer( scifi_vol, m_barrel_layers[li], li );
+
+    for ( const auto& ec : m_endcap_layers )
+      build_endcap_layer( scifi_vol, ec );
 
     for ( const auto& dbg : m_debug_layers )
       build_debug_layer( scifi_vol, dbg );

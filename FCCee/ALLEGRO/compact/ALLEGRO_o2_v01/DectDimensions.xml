@@ -26,7 +26,12 @@
     <constant name="DetID_VXD_Disks"              value=" 2"/>
 
     <!-- <constant name="DetID_STT"                    value=" 3"/> -->
-    <constant name="DetID_SciFi_Barrel"                    value=" 3"/>
+    <constant name="DetID_SciFi_Barrel_S0"   value="3"/>
+    <constant name="DetID_SciFi_Barrel_S1"   value="6"/>
+    <constant name="DetID_SciFi_Barrel_S2"   value="7"/>
+    <constant name="DetID_SciFi_Barrel_S3"   value="10"/>
+    <constant name="DetID_SciFi_Endcap_Pos"  value="11"/>
+    <constant name="DetID_SciFi_Endcap_Neg"  value="20"/>
 
     <constant name="DetID_SiWr_Barrel"            value=" 23"/>
     <constant name="DetID_SiWr_Disks"             value=" 24"/>
@@ -112,7 +117,7 @@
     <!--  SciFi tracker parameters    -->
     <constant name="SciFi:fibreRadius" value="0.125*mm"/>
     <constant name="SciFi:matWidth" value="135*mm"/>  
-    <constant name="SciFi:fibreLength" value="2424*mm"/>
+    <constant name="SciFi:fibreLength" value="4000*mm"/>
 
     <!-- Silicon wrapper. These values can be changed at will and the geometry will adapt accordingly. For questions contact Armin Ilg -->
     <constant name="SiWrB_inner_radius" value="2040*mm"/>   <!-- Can be freely changed, as long as SiWrB_outer_radius-SiWrB_inner_radius is kept constant. A radius of up to ~3 m is supported with the currently assumed sensor size -->

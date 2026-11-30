@@ -6,30 +6,30 @@
 #include "G4SystemOfUnits.hh"
 #include "Randomize.hh"
 
-/// Namespace for the AIDA detector description toolkit
 namespace dd4hep {
 
 namespace sim {
 
   /*
-   Sensitive detector action for the SciFi SiPM readout. Like Geant4OpticalTrackerAction, but draws against the sensitive
-   material's EFFICIENCY property (SiPM_PDE) and only registers a hit if the photon passes. A photon that fails is still killed here.
+   Sensitive detector action for the SciFi SiPM readout.
+   Only processes optical photons at geometry boundary entry.
+   Kills the photon on entry.
 
-   Only processes a photon's genuine first entry into the sensitive volume (fGeomBoundary step
-   with nonzero length)
+   Stores the GLOBAL hit position in the momentum field (repurposed),
+   so the digitizer can map the photon to the nearest fiber.
+   The global-to-local conversion is done in the digitizer, which has
+   access to the full detector geometry description.
   */
-  struct SciFiOpticalTracker {}; // tag type for the Geant4SensitiveAction template
+  struct SciFiOpticalTracker {};
 
-  /// Define collections created by this sensitive action object
   template <> void Geant4SensitiveAction<SciFiOpticalTracker>::defineCollections() {
     m_collectionID = declareReadoutFilteredCollection<Geant4Tracker::Hit>();
   }
 
-  /// Method for generating hits using the information of G4Step object.
   template <> bool
   Geant4SensitiveAction<SciFiOpticalTracker>::process(const G4Step* step,
                                                        G4TouchableHistory* /* hist */) {
-    Geant4StepHandler h(step);  //wrapper around G4Step
+    Geant4StepHandler h(step);
     bool is_optical = (h.trackDef() == G4OpticalPhoton::OpticalPhotonDefinition());
     if (!is_optical) return true;
 
@@ -41,25 +41,16 @@ namespace sim {
 
     G4Material*                mat = step->GetPreStepPoint()->GetMaterial();
     G4MaterialPropertiesTable* mpt = mat ? mat->GetMaterialPropertiesTable() : nullptr;
-    auto*                      eff = mpt ? mpt->GetProperty("EFFICIENCY") : nullptr;
-    if (!eff) {
-      // No PDE curve on the entered material: reject the hit 
-      dd4hep::printout(dd4hep::WARNING, "SciFiTracker",
-          "+++ No EFFICIENCY property on material '%s' at pixel entry -- rejecting hit "
-          "instead of assuming PDE=1",
-          mat ? mat->GetName().c_str() : "<null>");return true;
-    }
-    G4double energy     = step->GetTrack()->GetKineticEnergy();
-    G4double pde        = eff->Value(energy);
-    bool     passed_pde = (G4UniformRand() <= pde);
-    //print("+++ PDE lookup: energy(eV)=%f  pde=%f  passed=%d", energy / CLHEP::eV, pde, passed_pde);
-    if (!passed_pde) return true; // absorbed but not detected, no hit
 
     typedef Geant4Tracker::Hit Hit;
     auto      contrib = Hit::extractContribution(step);
-    Direction hit_momentum = 0.5 * (h.preMom() + h.postMom());
     double    hit_deposit  = contrib.deposit;
-    Hit* hit = new Hit(contrib, hit_momentum, hit_deposit);
+
+    // Store global position in momentum field for the digitizer
+    G4ThreeVector globalPos = step->GetPreStepPoint()->GetPosition();
+    Direction hit_mom(globalPos.x(), globalPos.y(), globalPos.z());
+
+    Hit* hit = new Hit(contrib, hit_mom, hit_deposit);
 
     hit->cellID = cellID(step);
     if ( 0 == hit->cellID )  {
@@ -68,11 +59,11 @@ namespace sim {
     }
     collection(m_collectionID)->add(hit);
     mark(h.track);
-    print("Hit with deposit:%f  Pos:%f %f %f ID=%016X",
-          hit->energyDeposit,hit->position.X(),hit->position.Y(),
-          hit->position.Z(),(void*)hit->cellID);
+    print("Hit deposit:%f  Global:%f %f %f  ID=%016X",
+          hit->energyDeposit, globalPos.x(), globalPos.y(),
+          globalPos.z(), (void*)hit->cellID);
     Geant4TouchableHandler handler(step);
-    print("    Geant4 path:%s",handler.path().c_str());
+    print("    Geant4 path:%s", handler.path().c_str());
     return true;
   }
 

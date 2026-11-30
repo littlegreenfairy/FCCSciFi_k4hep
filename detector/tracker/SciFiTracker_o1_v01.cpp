@@ -17,6 +17,7 @@ Based on the DD4Hep implementation of the SciFi tracker at LHCb (https://gitlab.
 #include <cmath>
 #include "Math/AxisAngle.h"
 #include "Math/GenVector/DisplacementVector3D.h"
+#include "detectorCommon/SciFiFiberMap.h"
 
 
 using namespace std;
@@ -53,6 +54,7 @@ namespace {
     int    npixel_strip_width   = 0;
     int    npixel_strip_height  = 0;
     double pixel_sensitive_ratio = 0.0;
+    const bool   simple_sipm           = true;
 
     // ── Per-layer barrel config (mirrors G4 BarrelLayerConfig) ──
     struct BarrelLayerConfig {
@@ -93,6 +95,12 @@ namespace {
     };
     std::map<std::string, Module> m_modules;
     std::map<std::string, double> HoleType;
+
+    // Fiber maps — one per distinct mat type
+    std::vector<SciFi::FiberMap> m_fiberMaps;
+    std::map<int, int> m_nfibx_to_mapIdx;
+    int m_lastMapIdx = -1;
+    std::map<int, int> m_layerToMapIdx;
 
     /// Initializing constructor
     SciFiBuild( dd4hep::Detector& description, xml_elt_t e, dd4hep::SensitiveDetector sens );
@@ -327,87 +335,88 @@ namespace {
     place_fiber( motherVol, tr );
   }
 
-  // ── SiPM array (unchanged) ──
+  // ── SiPM array ──
+  // simpleSiPM=true  → single sensitive slab (hit position recorded, pixel mapping offline)
+  // simpleSiPM=false → full pixel geometry with dead-area optical surface
 
   dd4hep::Volume SciFiBuild::build_sipm() {
-    static dd4hep::Volume sipmVol, stripVol, pixelVol, sensitiveVol;
-    static int n_strips_x = 0;
+    static dd4hep::Volume sipmVol;
 
-    if ( !sipmVol.isValid()) {  //this block is executed only once
+    if ( !sipmVol.isValid()) {
 
-      n_strips_x = (int)std::floor( mat_width / strip_width );
+      int n_strips_x     = (int)std::floor( mat_width / strip_width );
       double sipm_width  = strip_width * n_strips_x;
       double sipm_half_z = ( pixel_thickness + strip_thickness + air_gap_sensitive ) / 2.0;
 
-      // Outer container volume for the SiPMs
-      dd4hep::Box    sipmSolid( sipm_width/2.0, (strip_height*1.2)/2.0, sipm_half_z );
-      sipmVol = dd4hep::Volume( "lvSciFiSiPMArray", sipmSolid, description.material("SciFiAirGap") );
-      sipmVol.setVisAttributes( description, "SciFi:SiPMVis" );
+      if ( simple_sipm ) {
+        // ── Simple mode: single sensitive slab ──
+        dd4hep::Box sipmSolid( sipm_width/2.0, strip_height/2.0, sipm_half_z );
+        sipmVol = dd4hep::Volume( "lvSciFiSiPMArray", sipmSolid, description.material("SciFiEpoxy") );
+        sipmVol.setVisAttributes( description, "SciFi:SiPMVis" );
+        sipmVol.setSensitiveDetector( sensitive );
+	dd4hep::printout( dd4hep::INFO, "SciFi-geo","Simple SiPM");
+      } else {
+        // ── Full pixel mode ──
+	dd4hep::printout( dd4hep::INFO, "SciFi-geo","Old SiPM");
+        dd4hep::Box sipmSolid( sipm_width/2.0, (strip_height*1.2)/2.0, sipm_half_z );
+        sipmVol = dd4hep::Volume( "lvSciFiSiPMArray", sipmSolid, description.material("SciFiAirGap") );
+        sipmVol.setVisAttributes( description, "SciFi:SiPMVis" );
 
-      // Solid + volume for one strip
-      dd4hep::Box    stripSolid( strip_width/2.0, strip_height/2.0, strip_thickness/2.0 );
-      stripVol = dd4hep::Volume( "lvSciFiSiPMStrip", stripSolid, description.material("SciFiEpoxy") );
-      stripVol.setVisAttributes( description.invisible() );
+        dd4hep::Box    stripSolid( strip_width/2.0, strip_height/2.0, strip_thickness/2.0 );
+        dd4hep::Volume stripVol( "lvSciFiSiPMStrip", stripSolid, description.material("SciFiEpoxy") );
+        stripVol.setVisAttributes( description.invisible() );
 
-      // Solid + volume for one pixel
-      double pixel_dim_x = strip_width  / npixel_strip_width;
-      double pixel_dim_y = strip_height / npixel_strip_height;
-      dd4hep::Box pixelBase( pixel_dim_x/2.0, pixel_dim_y/2.0, pixel_thickness/2.0 );
-      dd4hep::Box sensitiveBase( pixel_dim_x*std::sqrt(pixel_sensitive_ratio)/2.0,
-                                pixel_dim_y*std::sqrt(pixel_sensitive_ratio)/2.0, pixel_thickness/2.0 );
-      dd4hep::SubtractionSolid pixelSolid( pixelBase, sensitiveBase );  // "dead" pixel shell
+        double pixel_dim_x = strip_width  / npixel_strip_width;
+        double pixel_dim_y = strip_height / npixel_strip_height;
+        dd4hep::Box pixelBase( pixel_dim_x/2.0, pixel_dim_y/2.0, pixel_thickness/2.0 );
+        dd4hep::Box sensitiveBase( pixel_dim_x*std::sqrt(pixel_sensitive_ratio)/2.0,
+                                  pixel_dim_y*std::sqrt(pixel_sensitive_ratio)/2.0, pixel_thickness/2.0 );
+        dd4hep::SubtractionSolid pixelSolid( pixelBase, sensitiveBase );
 
-      pixelVol = dd4hep::Volume( "lvSciFiPixel", pixelSolid, description.material("SciFiEpoxy") );
-      pixelVol.setVisAttributes( description.invisible() );
+        dd4hep::Volume pixelVol( "lvSciFiPixel", pixelSolid, description.material("SciFiEpoxy") );
+        pixelVol.setVisAttributes( description.invisible() );
 
-      // Dead pixel optical surface: dielectric_metal with zero reflectivity absorbs
-      // photons hitting the inactive frame, enforcing pixelSensitiveRatio in the geometry.
-      dd4hep::OpticalSurfaceManager deadSurfMgr = description.surfaceManager();
-      dd4hep::OpticalSurface deadPixelSurf      = deadSurfMgr.opticalSurface("DeadPixel_Surface");
-      dd4hep::SkinSurface(description, detector, "dead_pixel_surface", deadPixelSurf, pixelVol);
+        dd4hep::OpticalSurfaceManager deadSurfMgr = description.surfaceManager();
+        dd4hep::OpticalSurface deadPixelSurf      = deadSurfMgr.opticalSurface("DeadPixel_Surface");
+        dd4hep::SkinSurface(description, detector, "dead_pixel_surface", deadPixelSurf, pixelVol);
 
-      // Sensitive pixels to produce hits
+        dd4hep::Volume sensitiveVol( "lvSciFiPixelSensitive", sensitiveBase, description.material("SciFiEpoxy") );
+        sensitiveVol.setVisAttributes( description.invisible() );
+        sensitiveVol.setSensitiveDetector( sensitive );
 
-      sensitiveVol = dd4hep::Volume( "lvSciFiPixelSensitive", sensitiveBase, description.material("SciFiEpoxy") );
-      sensitiveVol.setVisAttributes( description.invisible() );
-      sensitiveVol.setSensitiveDetector( sensitive );
+        double y_dist_sipm = ( (0.210/0.250) * 2.0 * fiber_radius ) / 2.0;
+        double y_strip    = y_dist_sipm * ( n_layers / 2.0 ) - fiber_radius / 2.0 - y_dist_sipm * (double)( n_layers / 2 );
+        double y_pix_base = y_dist_sipm * ( n_layers / 2.0 ) - fiber_radius + pixel_dim_y - y_dist_sipm * (double)( n_layers / 2 );
 
-      // Vertical alignment of the strip/pixel row against the fiber stack
+        double pz = -sipm_half_z + strip_thickness + pixel_thickness/2.0 + air_gap_sensitive;
 
-      double y_dist_sipm = ( (0.210/0.250) * 2.0 * fiber_radius ) / 2.0;  //the local fiber-layer pitch used only inside the SiPM-placement
-      double y_strip    = y_dist_sipm * ( n_layers / 2.0 ) - fiber_radius / 2.0 - y_dist_sipm * (double)( n_layers / 2 ); //vertical alignment of the strip row
-      double y_pix_base = y_dist_sipm * ( n_layers / 2.0 ) - fiber_radius + pixel_dim_y - y_dist_sipm * (double)( n_layers / 2 ); //vertical alignment of the pixel grid
+        dd4hep::Box    stripContainerSolid( strip_width/2.0, (strip_height*1.2)/2.0, pixel_thickness/2.0 );
+        dd4hep::Volume stripContainer( "lvSciFiStripContainer", stripContainerSolid, description.material("SciFiAirGap") );
+        stripContainer.setVisAttributes( description.invisible() );
 
-      double pz = -sipm_half_z + strip_thickness + pixel_thickness/2.0 + air_gap_sensitive;
-
-      dd4hep::Box    stripContainerSolid( strip_width/2.0, (strip_height*1.2)/2.0, pixel_thickness/2.0 );
-      dd4hep::Volume stripContainer( "lvSciFiStripContainer", stripContainerSolid, description.material("SciFiAirGap") );
-      stripContainer.setVisAttributes( description.invisible() );
-
-      for ( int i = 0; i < npixel_strip_width; ++i ) {
-        for ( int j = 0; j < npixel_strip_height; ++j ) {
-          double px = -strip_width/2.0 + pixel_dim_x/2.0 + i*pixel_dim_x;   // local to the strip now
-          double py = y_pix_base - strip_height/2.0 + pixel_dim_y/2.0 + j*pixel_dim_y;
-          dd4hep::Position pixPos( px, py, 0.0 );
-          dd4hep::PlacedVolume pixelPV = stripContainer.placeVolume( pixelVol, pixPos );
-          int sipm_copy_no = i + npixel_strip_width*j;
-          dd4hep::PlacedVolume pixelsensitiveareaPV = stripContainer.placeVolume( sensitiveVol, sipm_copy_no, pixPos );
-          pixelsensitiveareaPV.addPhysVolID( "pixelX", i );
-          pixelsensitiveareaPV.addPhysVolID( "pixelY", j );
+        for ( int i = 0; i < npixel_strip_width; ++i ) {
+          for ( int j = 0; j < npixel_strip_height; ++j ) {
+            double px = -strip_width/2.0 + pixel_dim_x/2.0 + i*pixel_dim_x;
+            double py = y_pix_base - strip_height/2.0 + pixel_dim_y/2.0 + j*pixel_dim_y;
+            dd4hep::Position pixPos( px, py, 0.0 );
+            stripContainer.placeVolume( pixelVol, pixPos );
+            int sipm_copy_no = i + npixel_strip_width*j;
+            dd4hep::PlacedVolume pixelsensitiveareaPV = stripContainer.placeVolume( sensitiveVol, sipm_copy_no, pixPos );
+            pixelsensitiveareaPV.addPhysVolID( "pixelX", i );
+            pixelsensitiveareaPV.addPhysVolID( "pixelY", j );
+          }
         }
-      }
 
-      // Strip placement
+        double x_offset = strip_width * (n_strips_x - 1) / 2.0;
+        for ( int k = 0; k < n_strips_x; ++k ) {
+          double x_strip = strip_width*k - x_offset;
+          dd4hep::Position stripPos( x_strip, y_strip, strip_thickness/2.0 + air_gap_sensitive - sipm_half_z );
+          sipmVol.placeVolume( stripVol, stripPos );
 
-      double x_offset = strip_width * (n_strips_x - 1) / 2.0;
-      for ( int k = 0; k < n_strips_x; ++k ) {
-        double x_strip = strip_width*k - x_offset;
-        dd4hep::Position stripPos( x_strip, y_strip, strip_thickness/2.0 + air_gap_sensitive - sipm_half_z );
-        dd4hep::PlacedVolume stripPV = sipmVol.placeVolume( stripVol, stripPos );
-
-        dd4hep::Position stripContainerPos( x_strip, 0.0, pz );
-        dd4hep::PlacedVolume stripContainerPV = sipmVol.placeVolume( stripContainer, stripContainerPos );
-        stripContainerPV.addPhysVolID( "strip", k );
+          dd4hep::Position stripContainerPos( x_strip, 0.0, pz );
+          dd4hep::PlacedVolume stripContainerPV = sipmVol.placeVolume( stripContainer, stripContainerPos );
+          stripContainerPV.addPhysVolID( "strip", k );
+        }
       }
 
     }
@@ -527,6 +536,41 @@ namespace {
       }
     }
 
+
+    // Record fiber positions for this mat type (deduplicate by n_fibers_x)
+    {
+      auto it = m_nfibx_to_mapIdx.find(n_fibers_x);
+      if (it != m_nfibx_to_mapIdx.end()) {
+        m_lastMapIdx = it->second;
+      } else {
+        SciFi::FiberMap fiberMap;
+        fiberMap.n_fibers_x = n_fibers_x;
+        fiberMap.n_fibers_y = n_fibers_y;
+        fiberMap.x_dist = x_dist;
+        fiberMap.y_dist = y_dist;
+        fiberMap.mat_width = layerMatWidth;
+
+        int fID = 0;
+        for (int fj = 0; fj < n_fibers_y; ++fj) {
+          double fx_displ = (fj % 2 == 0) ? -x_dist / 4.0 : x_dist / 4.0;
+          double fy_pos   = (center_idx_y - fj) * y_dist;
+          for (int fk = 0; fk < n_fibers_x; ++fk) {
+            double fx_pos = (fk - center_idx_x) * x_dist + fx_displ;
+            fiberMap.fibers.push_back({fID, fx_pos, fy_pos});
+            ++fID;
+          }
+        }
+
+        m_lastMapIdx = (int)m_fiberMaps.size();
+        m_nfibx_to_mapIdx[n_fibers_x] = m_lastMapIdx;
+        m_fiberMaps.push_back(std::move(fiberMap));
+
+        dd4hep::printout(dd4hep::INFO, "SciFi-geo",
+            "+++ Built fiber map %d: %d fibers (%dx%d), x_dist=%.4f y_dist=%.4f",
+            m_lastMapIdx, fID, n_fibers_x, n_fibers_y, x_dist, y_dist);
+      }
+    }
+
     // ── Slab placement with helix tilt (matches G4: rotSlab2.rotateY(bendAngle * dir)) ──
     double dir_d = (double)direction;
     dd4hep::Rotation3D rotSlab2( dd4hep::RotationY( bendAngle * dir_d ) );
@@ -562,10 +606,10 @@ namespace {
     dd4hep::PlacedVolume sipm2PV = matAsm.placeVolume( sipmVol, tr_ep2 );
     sipm2PV.addPhysVolID( "side", 1 );
 
-    dd4hep::printout( dd4hep::INFO, "SciFi-geo",
-        "+++ Built mat: twist=%.3f deg  bend=%.3f deg  dir=%+d  nFibersX=%d nFibersY=%d",
-        twistAngle * 180.0 / M_PI, bendAngle * 180.0 / M_PI, direction,
-        n_fibers_x, n_fibers_y );
+    // dd4hep::printout( dd4hep::INFO, "SciFi-geo",
+    //     "+++ Built mat: twist=%.3f deg  bend=%.3f deg  dir=%+d  nFibersX=%d nFibersY=%d",
+    //     twistAngle * 180.0 / M_PI, bendAngle * 180.0 / M_PI, direction,
+    //     n_fibers_x, n_fibers_y );
 
     return matAsm;
   }
@@ -578,6 +622,7 @@ namespace {
     double twistAngle = (double)cfg.direction * cfg.total_twist;
     dd4hep::Assembly matAsm = build_mat( twistAngle, cfg.mat_width,
                                           cfg.helix_angle, cfg.direction );
+    m_layerToMapIdx[layerIdx] = m_lastMapIdx;
 
     dd4hep::printout( dd4hep::INFO, "SciFi-geo",
         "+++ Placing %d barrel mat(s) for layer %d at R=%.1f mm",
@@ -651,6 +696,8 @@ namespace {
       for ( const auto& piece : pieces ) {
         double pieceWidth = piece.hw * 2.0;
         dd4hep::Assembly matAsm = build_mat( 0.0, pieceWidth, 0.0, 1, fullFiberLen );
+        if (m_layerToMapIdx.find(cfg.layer_index) == m_layerToMapIdx.end())
+          m_layerToMapIdx[cfg.layer_index] = m_lastMapIdx;
 
         ROOT::Math::XYZVector localOff( piece.center, 0.0, 0.0 );
         ROOT::Math::XYZVector globalOff = R_layer( localOff );
@@ -679,6 +726,8 @@ namespace {
           for ( int fside = -1; fside <= 1; fside += 2 ) {
             double fiberOff = fside * fiberCenter;
             dd4hep::Assembly cfAsm = build_mat( 0.0, innerHW * 2.0, 0.0, 1, shortFiberLen );
+            if (m_layerToMapIdx.find(cfg.layer_index) == m_layerToMapIdx.end())
+              m_layerToMapIdx[cfg.layer_index] = m_lastMapIdx;
 
             ROOT::Math::XYZVector localOff( innerCenter, 0.0, fiberOff );
             ROOT::Math::XYZVector globalOff = R_layer( localOff );
@@ -723,17 +772,35 @@ namespace {
     sensitive.setType( "tracker" );
     load( x_det, "include" );
 
-    for ( int li = 0; li < (int)m_barrel_layers.size(); ++li )
-      build_barrel_layer( scifi_vol, m_barrel_layers[li], li );
+    for ( int li = 0; li < (int)m_barrel_layers.size(); ++li ) {
+      dd4hep::Assembly layerAsm( "lvSciFiBarrelLayer" + std::to_string( li ) );
+      build_barrel_layer( layerAsm, m_barrel_layers[li], li );
+      scifi_vol.placeVolume( layerAsm );
+    }
 
-    for ( const auto& ec : m_endcap_layers )
-      build_endcap_layer( scifi_vol, ec );
+    for ( int ei = 0; ei < (int)m_endcap_layers.size(); ++ei ) {
+      dd4hep::Assembly ecAsm( "lvSciFiEndcap" + std::to_string( ei ) );
+      build_endcap_layer( ecAsm, m_endcap_layers[ei] );
+      scifi_vol.placeVolume( ecAsm );
+    }
 
     for ( const auto& dbg : m_debug_layers )
       build_debug_layer( scifi_vol, dbg );
 
     pv = placeDetector( scifi_vol );
     pv.addPhysVolID( "system", id );
+
+    // Attach fiber maps to DetElement for digitizer and tracking
+    auto* fmc = new SciFi::FiberMapCollection();
+    fmc->maps = std::move(m_fiberMaps);
+    fmc->layerToMapIdx = std::move(m_layerToMapIdx);
+
+    detector.addExtension<SciFi::FiberMapCollection>(fmc);
+
+    dd4hep::printout(dd4hep::INFO, "SciFi-geo",
+        "+++ Attached %d fiber map(s), %d layer mappings to DetElement",
+        (int)fmc->maps.size(), (int)fmc->layerToMapIdx.size());
+
   }
 } // namespace
 
